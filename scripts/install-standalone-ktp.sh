@@ -19,6 +19,22 @@ RELEASE_CHANNEL="prod"
 COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
 WORKDIR="/opt/ktp"
 
+# Checks that dependencies are installed.
+check_dependencies() {
+  local missing=0
+  for tool in curl jq docker; do
+    if ! command -v "$tool" > /dev/null; then
+      echo "ERROR: $tool is not installed" >&2
+      missing=1
+    fi
+  done
+  if ! docker compose version > /dev/null 2>&1; then
+    echo "ERROR: docker compose plugin is not installed" >&2
+    missing=1
+  fi
+  [[ $missing -eq 0 ]]
+}
+
 # Validates the installation key and prints the ECR credentials response.
 fetch_credentials() {
   local api_key="$1"
@@ -81,6 +97,7 @@ main() {
     exit 1
   fi
 
+  check_dependencies
   mkdir -p "$WORKDIR"
 
   echo "Checking installation key..."
