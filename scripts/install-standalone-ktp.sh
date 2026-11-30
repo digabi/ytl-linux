@@ -104,8 +104,6 @@ create_certificate() {
   local api_key="$1"
   local host_ip="$2"
 
-  mkdir -p "$WORKDIR/certs"
-
   docker run --rm \
     --env "HOST_IP=$host_ip" \
     --env "API_KEY=$api_key" \
@@ -119,12 +117,32 @@ create_certificate() {
 create_supervisor_account() {
   local password digest
 
-  mkdir -p "$WORKDIR/ktp-jako"
   password=$(openssl rand -hex 8)
   digest=$(printf '%s' "$password" | openssl dgst -sha1 -binary | openssl base64)
 
   echo "$SUPERVISOR_USERNAME:{SHA}$digest" > "$WORKDIR/ktp-jako/htpasswd"
   echo "$password"
+}
+
+# Writes .env, which docker compose reads.
+write_env_file() {
+  local api_key="$1"
+  local credentials="$2"
+  local domain="$3"
+  local capabilities
+
+  # Turn capabilities array into a comma-separated string
+  capabilities=$(jq --raw-output '[.capabilities[] | select(. != "none")] | join(",")' <<< "$credentials")
+
+  # todo: MACHINE_ID & SCHOOL_ID are missing from here. We might want to add them later for telemetry.
+  cat > "$WORKDIR/.env" << EOF
+HOST_NAME=$domain
+COUCHDB_USER=admin
+COUCHDB_PASSWORD=$(openssl rand -hex 32)
+KTP_CAPABILITIES=$capabilities
+INSTALLATION_API_KEY=$api_key
+EOF
+  chmod 600 "$WORKDIR/.env"
 }
 
 main() {
@@ -142,11 +160,12 @@ main() {
   fi
 
   check_dependencies
-  mkdir -p "$WORKDIR"
 
   echo "Checking installation key..."
   local credentials
   credentials=$(fetch_credentials "$api_key")
+
+  mkdir -p "$WORKDIR"/{certs,ktp-jako,logs,answers-backups,screen-recordings}
 
   echo "Logging in to ECR..."
   login_to_ecr "$credentials"
@@ -169,6 +188,10 @@ main() {
   local supervisor_password
   supervisor_password=$(create_supervisor_account)
   echo "Supervisor login: $SUPERVISOR_USERNAME / $supervisor_password"
+
+  echo "Writing server environment variables..."
+  write_env_file "$api_key" "$credentials" "$domain"
+  echo "Wrote $WORKDIR/.env"
 }
 
 main "$@"
