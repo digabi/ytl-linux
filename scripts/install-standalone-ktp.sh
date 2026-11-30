@@ -14,6 +14,8 @@
 set -euo pipefail
 
 CREDENTIALS_URL="https://koe.ylioppilastutkinto.fi/get-credentials"
+RELEASE_INFO_URL="https://static.abitti.fi/naksu2/digabi2-versions-v2.json"
+RELEASE_CHANNEL="prod"
 
 # Validates the installation key and prints the ECR credentials response.
 fetch_credentials() {
@@ -36,6 +38,12 @@ fetch_credentials() {
   echo "$body"
 }
 
+# Prints the newest server version in the release channel.
+fetch_latest_version() {
+  curl --silent --show-error --fail --max-time 30 "$RELEASE_INFO_URL" \
+    | jq --raw-output --arg channel "$RELEASE_CHANNEL" '.versions[$channel][0].version'
+}
+
 main() {
   local api_key="${1:-}"
 
@@ -46,6 +54,9 @@ main() {
 
   echo "Checking installation key..."
   fetch_credentials "$api_key"
+
+  echo "Resolving latest $RELEASE_CHANNEL server version..."
+  fetch_latest_version
 }
 
 main "$@"
