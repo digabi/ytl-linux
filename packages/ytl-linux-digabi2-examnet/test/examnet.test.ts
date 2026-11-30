@@ -557,8 +557,7 @@ describe('examnet (just port)', () => {
           'POSTROUTING',
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
-        ...callPrepareDockerForAddressPool(),
-        callSystemctl('stop', 'docker')
+        ...callRemoveAbitti2DockerNetworks()
       ])
     })
     test('returns error if running ipset fails', async () => {
@@ -707,9 +706,8 @@ describe('examnet (just port)', () => {
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
 
-        ...callPrepareDockerForAddressPool(),
-        callSystemctl('stop', 'docker'),
-        callSystemctl('start', 'docker'),
+        ...callRemoveAbitti2DockerNetworks(),
+        callSystemctl('restart', 'docker'),
         callSystemctl('enable', 'ytl-linux-digabi2-examnet'),
         callSystemctl('enable', 'dnsmasq@docker'),
         callSystemctl('enable', 'dnsmasq@lan'),
@@ -964,9 +962,8 @@ describe('examnet (just port)', () => {
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
 
-        ...callPrepareDockerForAddressPool(),
-        callSystemctl('stop', 'docker'),
-        callSystemctl('start', 'docker'),
+        ...callRemoveAbitti2DockerNetworks(),
+        callSystemctl('restart', 'docker'),
         callSystemctl('enable', 'ytl-linux-digabi2-examnet'),
         callSystemctl('enable', 'dnsmasq@docker'),
         callSystemctl('enable', 'dnsmasq@lan'),
@@ -1154,18 +1151,17 @@ describe('examnet (just port)', () => {
       const calls = await readCalls()
       const dockerCalls = calls.filter(call => call.cmd === 'docker')
       assert.deepEqual(dockerCalls, [
-        callDockerPs(),
         callDockerNetworkLs('digabi2_ktpjs_internal_network'),
         callDockerNetworkRm('digabi2_ktpjs_internal_network'),
         callDockerNetworkLs('digabi2_ktpjs_public_network'),
         callDockerNetworkRm('digabi2_ktpjs_public_network')
       ])
 
-      const stopDocker = calls.findIndex(
-        call => call.cmd === 'systemctl' && call.argv[0] === 'stop' && call.argv[1] === 'docker'
+      const restartDocker = calls.findIndex(
+        call => call.cmd === 'systemctl' && call.argv[0] === 'restart' && call.argv[1] === 'docker'
       )
       const removeNetworks = calls.findIndex(call => call.cmd === 'docker' && call.argv[1] === 'rm')
-      assert.ok(removeNetworks < stopDocker)
+      assert.ok(removeNetworks < restartDocker)
       assert.equal(
         calls.some(
           call => call.argv.includes('down') || call.argv.includes('container') || call.argv.includes('compose')
@@ -1175,43 +1171,6 @@ describe('examnet (just port)', () => {
       await assertFileExists(mockNaksu2WorkDir, 'compose.yml', 'name: digabi2\n')
     })
 
-    test('starts Docker without daemon.json when the daemon is down, then removes Abitti 2 networks', async () => {
-      await unlink(join(mockBinDir, 'sed'))
-      await writeToTempDir(mockDockerDir, 'daemon.json', 'old daemon json\n')
-      await runExamnetWithArguments(['eth0', 'eth1', '1'], {
-        ...ENV_TEST_MODE,
-        MOCK_DOCKER_PS_FAIL: '1',
-        MOCK_DOCKER_NETWORKS: 'digabi2_ktpjs_internal_network\ndigabi2_ktpjs_public_network'
-      })
-
-      const calls = await readCalls()
-      const stopDocker = calls.findIndex(
-        call => call.cmd === 'systemctl' && call.argv[0] === 'stop' && call.argv[1] === 'docker'
-      )
-      assert.deepEqual(calls.slice(stopDocker - 7, stopDocker + 3), [
-        callDockerPs(),
-        callSystemctl('reset-failed', 'docker'),
-        callSystemctl('start', 'docker'),
-        callDockerNetworkLs('digabi2_ktpjs_internal_network'),
-        callDockerNetworkRm('digabi2_ktpjs_internal_network'),
-        callDockerNetworkLs('digabi2_ktpjs_public_network'),
-        callDockerNetworkRm('digabi2_ktpjs_public_network'),
-        callSystemctl('stop', 'docker'),
-        callSystemctl('start', 'docker'),
-        callRm(`${mockDockerDir}/daemon.json.backup`)
-      ])
-      await assertFileExists(
-        mockDockerDir,
-        'daemon.json',
-        '{\n' +
-          '  "dns": ["172.17.0.1"],\n' +
-          '  "default-address-pools":\n' +
-          '  [\n' +
-          '    {"base": "172.17.0.0/16", "size":24}\n' +
-          '  ]\n' +
-          '}\n'
-      )
-    })
   })
 
   test('all exit codes are tested', () => {
@@ -1694,10 +1653,6 @@ function callSystemctl(cmd: string, service: string, flags?: string) {
   return { cmd: 'systemctl', argv: [cmd, flags, service].filter(Boolean) }
 }
 
-function callDockerPs() {
-  return { cmd: 'docker', argv: ['ps'] }
-}
-
 function callDockerNetworkLs(name: string) {
   return { cmd: 'docker', argv: ['network', 'ls', '--filter', `name=^${name}$`, '--quiet'] }
 }
@@ -1706,9 +1661,8 @@ function callDockerNetworkRm(name: string) {
   return { cmd: 'docker', argv: ['network', 'rm', name] }
 }
 
-function callPrepareDockerForAddressPool() {
+function callRemoveAbitti2DockerNetworks() {
   return [
-    callDockerPs(),
     callDockerNetworkLs('digabi2_ktpjs_internal_network'),
     callDockerNetworkLs('digabi2_ktpjs_public_network')
   ]
