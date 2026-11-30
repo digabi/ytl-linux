@@ -6,10 +6,11 @@
 # such as an EC2 instance.
 #
 # Usage:
-#   sudo ./install-standalone-ktp.sh <api_key>
+#   sudo ./install-standalone-ktp.sh <api_key> <host_ip>
 #
 # Arguments:
 #   api_key   Abitti 2 installation key
+#   host_ip   Public IP of this host, the exam domain will point to it
 
 set -euo pipefail
 
@@ -18,6 +19,7 @@ RELEASE_INFO_URL="https://static.abitti.fi/naksu2/digabi2-versions-v2.json"
 RELEASE_CHANNEL="prod"
 COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
 WORKDIR="/opt/ktp"
+CERT_CREATOR_IMAGE="863419159770.dkr.ecr.eu-north-1.amazonaws.com/certificate-creator-prod:v2.0.0"
 
 # Checks that dependencies are installed.
 check_dependencies() {
@@ -96,11 +98,28 @@ download_compose_file() {
   fi
 }
 
+# Requests an exam domain and its TLS certificate.
+create_certificate() {
+  local api_key="$1"
+  local host_ip="$2"
+
+  mkdir -p "$WORKDIR/certs"
+
+  docker run --rm \
+    --env "HOST_IP=$host_ip" \
+    --env "API_KEY=$api_key" \
+    --volume "$WORKDIR/certs:/certificate/certs" \
+    "$CERT_CREATOR_IMAGE" >&2
+
+  cat "$WORKDIR/certs/domain.txt"
+}
+
 main() {
   local api_key="${1:-}"
+  local host_ip="${2:-}"
 
-  if [[ -z "$api_key" ]]; then
-    echo "Usage: $0 <api_key>" >&2
+  if [[ -z "$api_key" || -z "$host_ip" ]]; then
+    echo "Usage: $0 <api_key> <host_ip>" >&2
     exit 1
   fi
 
@@ -127,6 +146,11 @@ main() {
   echo "Downloading compose file for $version..."
   download_compose_file "$api_key" "$version"
   echo "Wrote $WORKDIR/compose.yml"
+
+  echo "Creating exam domain and certificate for $host_ip..."
+  local domain
+  domain=$(create_certificate "$api_key" "$host_ip")
+  echo "Exam domain: $domain"
 }
 
 main "$@"
