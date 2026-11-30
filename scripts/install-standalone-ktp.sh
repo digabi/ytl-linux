@@ -56,6 +56,18 @@ fetch_credentials() {
   echo "$body"
 }
 
+# Logs docker in to the ECR registry using the credentials response.
+login_to_ecr() {
+  local credentials="$1"
+  local username password endpoint
+
+  username=$(jq --raw-output '.username' <<< "$credentials")
+  password=$(jq --raw-output '.password' <<< "$credentials")
+  endpoint=$(jq --raw-output '.endpoint' <<< "$credentials")
+
+  docker login --username "$username" --password-stdin "$endpoint" <<< "$password"
+}
+
 # Prints the newest server version in the release channel.
 fetch_latest_version() {
   curl --silent --show-error --fail --max-time 30 "$RELEASE_INFO_URL" \
@@ -101,7 +113,11 @@ main() {
   mkdir -p "$WORKDIR"
 
   echo "Checking installation key..."
-  fetch_credentials "$api_key"
+  local credentials
+  credentials=$(fetch_credentials "$api_key")
+
+  echo "Logging in to ECR..."
+  login_to_ecr "$credentials"
 
   echo "Resolving latest $RELEASE_CHANNEL server version..."
   local version
