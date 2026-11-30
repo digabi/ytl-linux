@@ -16,6 +16,8 @@ set -euo pipefail
 CREDENTIALS_URL="https://koe.ylioppilastutkinto.fi/get-credentials"
 RELEASE_INFO_URL="https://static.abitti.fi/naksu2/digabi2-versions-v2.json"
 RELEASE_CHANNEL="prod"
+COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
+WORKDIR="/opt/ktp"
 
 # Validates the installation key and prints the ECR credentials response.
 fetch_credentials() {
@@ -44,6 +46,28 @@ fetch_latest_version() {
     | jq --raw-output --arg channel "$RELEASE_CHANNEL" '.versions[$channel][0].version'
 }
 
+# Calls Compose Generator and writes $WORKDIR/compose.yml.
+download_compose_file() {
+  local api_key="$1"
+  local version="$2"
+  local status
+
+  status=$(curl --silent --show-error --max-time 120 \
+    --output "$WORKDIR/compose.yml" \
+    --write-out '%{http_code}' \
+    --request POST \
+    --header "X-API-Key: $api_key" \
+    --header "Content-Type: application/json" \
+    --data "{\"releaseChannel\":\"$RELEASE_CHANNEL\",\"version\":\"$version\"}" \
+    "$COMPOSE_GENERATOR_URL")
+
+  if [[ "$status" != "200" ]]; then
+    echo "ERROR: compose generator returned HTTP $status: $(cat "$WORKDIR/compose.yml")" >&2
+    rm -f "$WORKDIR/compose.yml"
+    return 1
+  fi
+}
+
 main() {
   local api_key="${1:-}"
 
@@ -52,11 +76,24 @@ main() {
     exit 1
   fi
 
+  if [[ $EUID -ne 0 ]]; then
+    echo "ERROR: run as root (sudo), $WORKDIR is created under /opt" >&2
+    exit 1
+  fi
+
+  mkdir -p "$WORKDIR"
+
   echo "Checking installation key..."
   fetch_credentials "$api_key"
 
   echo "Resolving latest $RELEASE_CHANNEL server version..."
-  fetch_latest_version
+  local version
+  version=$(fetch_latest_version)
+  echo "$version"
+
+  echo "Downloading compose file for $version..."
+  download_compose_file "$api_key" "$version"
+  echo "Wrote $WORKDIR/compose.yml"
 }
 
 main "$@"
