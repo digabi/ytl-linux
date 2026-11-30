@@ -145,6 +145,16 @@ EOF
   chmod 600 "$WORKDIR/.env"
 }
 
+# Pulls the images and starts all services.
+start_server() {
+  docker compose --project-directory "$WORKDIR" up \
+    --detach \
+    --pull missing \
+    --force-recreate \
+    --remove-orphans \
+    --renew-anon-volumes
+}
+
 main() {
   local api_key="${1:-}"
   local host_ip="${2:-}"
@@ -192,6 +202,9 @@ main() {
   echo "Writing server environment variables..."
   write_env_file "$api_key" "$credentials" "$domain"
   echo "Wrote $WORKDIR/.env"
+
+  echo "Starting server..."
+  start_server
 }
 
 main "$@"
