@@ -20,6 +20,7 @@ RELEASE_CHANNEL="prod"
 COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
 WORKDIR="/opt/ktp"
 CERT_CREATOR_IMAGE="863419159770.dkr.ecr.eu-north-1.amazonaws.com/certificate-creator-prod:v2.0.0"
+SUPERVISOR_USERNAME="valvoja"
 
 # Checks that dependencies are installed.
 check_dependencies() {
@@ -114,6 +115,18 @@ create_certificate() {
   cat "$WORKDIR/certs/domain.txt"
 }
 
+# Creates the supervisor (supo) credentials.
+create_supervisor_account() {
+  local password digest
+
+  mkdir -p "$WORKDIR/ktp-jako"
+  password=$(openssl rand -hex 8)
+  digest=$(printf '%s' "$password" | openssl dgst -sha1 -binary | openssl base64)
+
+  echo "$SUPERVISOR_USERNAME:{SHA}$digest" > "$WORKDIR/ktp-jako/htpasswd"
+  echo "$password"
+}
+
 main() {
   local api_key="${1:-}"
   local host_ip="${2:-}"
@@ -151,6 +164,11 @@ main() {
   local domain
   domain=$(create_certificate "$api_key" "$host_ip")
   echo "Exam domain: $domain"
+
+  echo "Creating supervisor account..."
+  local supervisor_password
+  supervisor_password=$(create_supervisor_account)
+  echo "Supervisor login: $SUPERVISOR_USERNAME / $supervisor_password"
 }
 
 main "$@"
