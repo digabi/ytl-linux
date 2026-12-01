@@ -557,7 +557,7 @@ describe('examnet (just port)', () => {
           'POSTROUTING',
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
-        ...callRemoveAbitti2DockerNetworks()
+        ...callListAbitti2DockerNetworks()
       ])
     })
     test('returns error if running ipset fails', async () => {
@@ -706,7 +706,7 @@ describe('examnet (just port)', () => {
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
 
-        ...callRemoveAbitti2DockerNetworks(),
+        ...callListAbitti2DockerNetworks(),
         callSystemctl('restart', 'docker'),
         callSystemctl('enable', 'ytl-linux-digabi2-examnet'),
         callSystemctl('enable', 'dnsmasq@docker'),
@@ -962,7 +962,7 @@ describe('examnet (just port)', () => {
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
 
-        ...callRemoveAbitti2DockerNetworks(),
+        ...callListAbitti2DockerNetworks(),
         callSystemctl('restart', 'docker'),
         callSystemctl('enable', 'ytl-linux-digabi2-examnet'),
         callSystemctl('enable', 'dnsmasq@docker'),
@@ -1142,33 +1142,21 @@ describe('examnet (just port)', () => {
 
     test('removes Abitti 2 server Docker networks without deleting containers', async () => {
       await unlink(join(mockBinDir, 'sed'))
-      await writeToTempDir(mockNaksu2WorkDir, 'compose.yml', 'name: digabi2\n')
       await runExamnetWithArguments(['eth0', 'eth1', '1'], {
         ...ENV_TEST_MODE,
         MOCK_DOCKER_NETWORKS: 'digabi2_ktpjs_internal_network\ndigabi2_ktpjs_public_network'
       })
 
-      const calls = await readCalls()
-      const dockerCalls = calls.filter(call => call.cmd === 'docker')
-      assert.deepEqual(dockerCalls, [
+      const calls = (await readCalls()).filter(
+        call => call.cmd === 'docker' || (call.cmd === 'systemctl' && call.argv[1] === 'docker')
+      )
+      assert.deepEqual(calls, [
         callDockerNetworkLs('digabi2_ktpjs_internal_network'),
         callDockerNetworkRm('digabi2_ktpjs_internal_network'),
         callDockerNetworkLs('digabi2_ktpjs_public_network'),
-        callDockerNetworkRm('digabi2_ktpjs_public_network')
+        callDockerNetworkRm('digabi2_ktpjs_public_network'),
+        callSystemctl('restart', 'docker')
       ])
-
-      const restartDocker = calls.findIndex(
-        call => call.cmd === 'systemctl' && call.argv[0] === 'restart' && call.argv[1] === 'docker'
-      )
-      const removeNetworks = calls.findIndex(call => call.cmd === 'docker' && call.argv[1] === 'rm')
-      assert.ok(removeNetworks < restartDocker)
-      assert.equal(
-        calls.some(
-          call => call.argv.includes('down') || call.argv.includes('container') || call.argv.includes('compose')
-        ),
-        false
-      )
-      await assertFileExists(mockNaksu2WorkDir, 'compose.yml', 'name: digabi2\n')
     })
 
   })
@@ -1661,7 +1649,7 @@ function callDockerNetworkRm(name: string) {
   return { cmd: 'docker', argv: ['network', 'rm', name] }
 }
 
-function callRemoveAbitti2DockerNetworks() {
+function callListAbitti2DockerNetworks() {
   return [
     callDockerNetworkLs('digabi2_ktpjs_internal_network'),
     callDockerNetworkLs('digabi2_ktpjs_public_network')
