@@ -24,7 +24,7 @@ RELEASE_CHANNEL="prod"
 COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
 WORKDIR="/opt/ktp"
 CERT_CREATOR_IMAGE="863419159770.dkr.ecr.eu-north-1.amazonaws.com/certificate-creator-prod:v2.0.0"
-SUPERVISOR_USERNAME="valvoja"
+INVIGILATOR_USERNAME="valvoja"
 HEALTH_TIMEOUT_SECONDS=300
 REQUIRED_SERVICES=(ktpjs nginx)
 
@@ -124,14 +124,14 @@ create_certificate() {
   cat "$WORKDIR/certs/domain.txt"
 }
 
-# Create the supervisor (supo) credentials.
-create_supervisor_account() {
+# Create the invigilator credentials.
+create_invigilator_account() {
   local password digest
 
   password=$(openssl rand -hex 8)
   digest=$(printf '%s' "$password" | openssl dgst -sha1 -binary | openssl base64)
 
-  echo "$SUPERVISOR_USERNAME:{SHA}$digest" > "$WORKDIR/ktp-jako/htpasswd"
+  echo "$INVIGILATOR_USERNAME:{SHA}$digest" > "$WORKDIR/ktp-jako/htpasswd"
   echo "$password"
 }
 
@@ -250,10 +250,10 @@ main() {
   domain=$(create_certificate "$api_key" "$host_ip")
   echo "Exam domain: $domain"
 
-  echo "Creating supervisor account..."
-  local supervisor_password
-  supervisor_password=$(create_supervisor_account)
-  echo "Supervisor login: $SUPERVISOR_USERNAME / $supervisor_password"
+  echo "Creating invigilator account..."
+  local invigilator_password
+  invigilator_password=$(create_invigilator_account)
+  echo "Invigilator login: $INVIGILATOR_USERNAME / $invigilator_password"
 
   echo "Writing server environment variables..."
   write_env_file "$api_key" "$credentials" "$domain"
@@ -270,8 +270,8 @@ main() {
   Server is up.
 
   Student address (koe):   ${domain%%.*}
-  Supervisor view (supo):  https://$domain/
-  Supervisor login:        $SUPERVISOR_USERNAME / $supervisor_password
+  Invigilator view (supo):  https://$domain/
+  Invigilator login:        $INVIGILATOR_USERNAME / $invigilator_password
 EOF
 }
 
