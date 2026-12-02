@@ -21,6 +21,8 @@ COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/p
 WORKDIR="/opt/ktp"
 CERT_CREATOR_IMAGE="863419159770.dkr.ecr.eu-north-1.amazonaws.com/certificate-creator-prod:v2.0.0"
 SUPERVISOR_USERNAME="valvoja"
+HEALTH_TIMEOUT_SECONDS=300
+REQUIRED_SERVICES=(ktpjs nginx)
 
 # Checks that dependencies are installed.
 check_dependencies() {
@@ -155,6 +157,32 @@ start_server() {
     --renew-anon-volumes
 }
 
+# Waits until the required services are healthy.
+wait_for_services() {
+  local deadline=$((SECONDS + HEALTH_TIMEOUT_SECONDS))
+  local status
+
+  while (( SECONDS < deadline )); do
+
+    # Prints the health of a compose service OR the container state (e.g. exited) for services without a healthcheck.
+    status=$(docker compose --project-directory "$WORKDIR" ps --all --format json "${REQUIRED_SERVICES[@]}" \
+      | jq --raw-output '"\(.Service): \(if .Health != "" then .Health else .State end)"')
+    echo "$status"
+
+    if grep --quiet ': exited$' <<< "$status"; then
+      echo "ERROR: a service exited" >&2
+      return 1
+    fi
+    if [[ $(grep --count ': healthy$' <<< "$status") -eq ${#REQUIRED_SERVICES[@]} ]]; then
+      return 0
+    fi
+    sleep 5
+  done
+
+  echo "ERROR: server not healthy after $HEALTH_TIMEOUT_SECONDS seconds" >&2
+  return 1
+}
+
 main() {
   local api_key="${1:-}"
   local host_ip="${2:-}"
@@ -205,6 +233,18 @@ main() {
 
   echo "Starting server..."
   start_server
+
+  echo "Waiting for server to become healthy..."
+  wait_for_services
+
+  cat << EOF
+
+  Server is up.
+
+  Student address (koe):   ${domain%%.*}
+  Supervisor view (supo):  https://$domain/
+  Supervisor login:        $SUPERVISOR_USERNAME / $supervisor_password
+EOF
 }
 
 main "$@"
