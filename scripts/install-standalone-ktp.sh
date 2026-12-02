@@ -24,7 +24,7 @@ SUPERVISOR_USERNAME="valvoja"
 HEALTH_TIMEOUT_SECONDS=300
 REQUIRED_SERVICES=(ktpjs nginx)
 
-# Checks that dependencies are installed.
+# Check that dependencies are installed.
 check_dependencies() {
   local missing=0
   for tool in curl jq docker; do
@@ -40,7 +40,7 @@ check_dependencies() {
   [[ $missing -eq 0 ]]
 }
 
-# Validates the installation key and prints the ECR credentials response.
+# Validate the installation key and prints the ECR credentials response.
 fetch_credentials() {
   local api_key="$1"
   local response status body
@@ -61,7 +61,7 @@ fetch_credentials() {
   echo "$body"
 }
 
-# Logs docker in to the ECR registry using the credentials response.
+# Log docker in to the ECR registry using the credentials response.
 login_to_ecr() {
   local credentials="$1"
   local username password endpoint
@@ -73,13 +73,13 @@ login_to_ecr() {
   docker login --username "$username" --password-stdin "$endpoint" <<< "$password"
 }
 
-# Prints the newest server version in the release channel.
+# Print the newest server version in the release channel.
 fetch_latest_version() {
   curl --silent --show-error --fail --max-time 30 "$RELEASE_INFO_URL" \
     | jq --raw-output --arg channel "$RELEASE_CHANNEL" '.versions[$channel][0].version'
 }
 
-# Calls Compose Generator and writes $WORKDIR/compose.yml.
+# Call Compose Generator and write $WORKDIR/compose.yml.
 download_compose_file() {
   local api_key="$1"
   local version="$2"
@@ -101,7 +101,7 @@ download_compose_file() {
   fi
 }
 
-# Requests an exam domain and its TLS certificate.
+# Request an exam domain and its TLS certificate.
 create_certificate() {
   local api_key="$1"
   local host_ip="$2"
@@ -115,7 +115,7 @@ create_certificate() {
   cat "$WORKDIR/certs/domain.txt"
 }
 
-# Creates the supervisor (supo) credentials.
+# Create the supervisor (supo) credentials.
 create_supervisor_account() {
   local password digest
 
@@ -126,14 +126,14 @@ create_supervisor_account() {
   echo "$password"
 }
 
-# Writes .env, which docker compose reads.
+# Write .env, which docker compose reads.
 write_env_file() {
   local api_key="$1"
   local credentials="$2"
   local domain="$3"
   local capabilities
 
-  # Turn capabilities array into a comma-separated string
+  # Turn capabilities array into a comma-separated string.
   capabilities=$(jq --raw-output '[.capabilities[] | select(. != "none")] | join(",")' <<< "$credentials")
 
   # todo: MACHINE_ID & SCHOOL_ID are missing from here. We might want to add them later for telemetry.
@@ -147,7 +147,21 @@ EOF
   chmod 600 "$WORKDIR/.env"
 }
 
-# Pulls the images and starts all services.
+# Remove containers, networks, volumes and images of a previous installation.
+destroy_server() {
+  docker compose --project-directory "$WORKDIR" down \
+    --remove-orphans \
+    --volumes \
+    --rmi all
+
+  # Prune any leftover stuff
+  docker container prune --force
+  docker network prune --force
+  docker image prune --all --force
+  docker volume prune --all --force
+}
+
+# Pull the images and start all services.
 start_server() {
   docker compose --project-directory "$WORKDIR" up \
     --detach \
@@ -157,14 +171,14 @@ start_server() {
     --renew-anon-volumes
 }
 
-# Waits until the required services are healthy.
+# Wait until the required services are healthy.
 wait_for_services() {
   local deadline=$((SECONDS + HEALTH_TIMEOUT_SECONDS))
   local status
 
   while (( SECONDS < deadline )); do
 
-    # Prints the health of a compose service OR the container state (e.g. exited) for services without a healthcheck.
+    # Print the health of a compose service OR the container state (e.g. exited) for services without a healthcheck.
     status=$(docker compose --project-directory "$WORKDIR" ps --all --format json "${REQUIRED_SERVICES[@]}" \
       | jq --raw-output '"\(.Service): \(if .Health != "" then .Health else .State end)"')
     echo "$status"
@@ -230,6 +244,9 @@ main() {
   echo "Writing server environment variables..."
   write_env_file "$api_key" "$credentials" "$domain"
   echo "Wrote $WORKDIR/.env"
+
+  echo "Removing previous installation (if needed)..."
+  destroy_server
 
   echo "Starting server..."
   start_server
