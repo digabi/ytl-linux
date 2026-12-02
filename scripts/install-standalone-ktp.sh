@@ -269,8 +269,8 @@ main() {
 
   Server is up.
 
-  Student address (koe):   ${domain%%.*}
-  Invigilator view (supo):  https://$domain/
+  Candidate address:  ${domain%%.*}
+  Invigilator view:  https://$domain/
   Invigilator login:        $INVIGILATOR_USERNAME / $invigilator_password
 EOF
 }
