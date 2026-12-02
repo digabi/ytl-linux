@@ -5,6 +5,10 @@
 # Installs and starts an Abitti 2 exam server (KTP) on a plain Ubuntu host,
 # such as an EC2 instance.
 #
+# NOTE: Running this script removes any previous KTP installation including its 
+# database (exam data), and prunes all unused docker containers, images, volumes 
+# and networks on the host.
+#
 # Usage:
 #   sudo ./install-standalone-ktp.sh <api_key> <host_ip>
 #
@@ -27,7 +31,7 @@ REQUIRED_SERVICES=(ktpjs nginx)
 # Check that dependencies are installed.
 check_dependencies() {
   local missing=0
-  for tool in curl jq docker; do
+  for tool in curl jq openssl docker; do
     if ! command -v "$tool" > /dev/null; then
       echo "ERROR: $tool is not installed" >&2
       missing=1
@@ -35,6 +39,10 @@ check_dependencies() {
   done
   if ! docker compose version > /dev/null 2>&1; then
     echo "ERROR: docker compose plugin is not installed" >&2
+    missing=1
+  fi
+  if ! docker info > /dev/null 2>&1; then
+    echo "ERROR: docker daemon is not running" >&2
     missing=1
   fi
   [[ $missing -eq 0 ]]
@@ -112,6 +120,7 @@ create_certificate() {
     --volume "$WORKDIR/certs:/certificate/certs" \
     "$CERT_CREATOR_IMAGE" >&2
 
+  chmod 600 "$WORKDIR/certs/key.pem"
   cat "$WORKDIR/certs/domain.txt"
 }
 
@@ -136,7 +145,7 @@ write_env_file() {
   # Turn capabilities array into a comma-separated string.
   capabilities=$(jq --raw-output '[.capabilities[] | select(. != "none")] | join(",")' <<< "$credentials")
 
-  # todo: MACHINE_ID & SCHOOL_ID are missing from here. We might want to add them later for telemetry.
+  # todo: MACHINE_ID & SCHOOL_NUMBER are missing from here. We might want to add them later for telemetry.
   cat > "$WORKDIR/.env" << EOF
 HOST_NAME=$domain
 COUCHDB_USER=admin
@@ -149,10 +158,12 @@ EOF
 
 # Remove containers, networks, volumes and images of a previous installation.
 destroy_server() {
-  docker compose --project-directory "$WORKDIR" down \
-    --remove-orphans \
-    --volumes \
-    --rmi all
+  if [[ -f "$WORKDIR/compose.yml" ]]; then
+    docker compose --project-directory "$WORKDIR" down \
+      --remove-orphans \
+      --volumes \
+      --rmi all
+  fi
 
   # Prune any leftover stuff
   docker container prune --force
@@ -183,8 +194,8 @@ wait_for_services() {
       | jq --raw-output '"\(.Service): \(if .Health != "" then .Health else .State end)"')
     echo "$status"
 
-    if grep --quiet ': exited$' <<< "$status"; then
-      echo "ERROR: a service exited" >&2
+    if grep --quiet --extended-regexp ': (exited|restarting|unhealthy)$' <<< "$status"; then
+      echo "ERROR: a service failed" >&2
       return 1
     fi
     if [[ $(grep --count ': healthy$' <<< "$status") -eq ${#REQUIRED_SERVICES[@]} ]]; then
@@ -219,6 +230,9 @@ main() {
 
   mkdir -p "$WORKDIR"/{certs,ktp-jako,logs,answers-backups,screen-recordings}
 
+  echo "Removing previous installation (if any)..."
+  destroy_server
+
   echo "Logging in to ECR..."
   login_to_ecr "$credentials"
 
@@ -244,9 +258,6 @@ main() {
   echo "Writing server environment variables..."
   write_env_file "$api_key" "$credentials" "$domain"
   echo "Wrote $WORKDIR/.env"
-
-  echo "Removing previous installation (if needed)..."
-  destroy_server
 
   echo "Starting server..."
   start_server
