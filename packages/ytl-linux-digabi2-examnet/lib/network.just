@@ -1,5 +1,4 @@
 mod util
-mod fs
 mod log
 
 get-device-ipv4-address device error-code-if-no-ip="":
@@ -131,3 +130,23 @@ assert-device-exists device:
     just log error "Network device {{device}} does not exist"
     exit $EXIT_CODE_NO_SUCH_NETWORK_DEVICE
   fi
+
+# Drop Abitti 2 networks so the address pool in daemon.json can take effect on restart.
+# Saving settings always removes them first, so they are not recreated on the default pool.
+remove-abitti2-docker-networks:
+  #!/usr/bin/env bash
+  set -euo pipefail
+
+  for name in digabi2_ktpjs_internal_network digabi2_ktpjs_public_network; do
+    if ! network_id=$(docker network ls --filter "name=^${name}$" --quiet); then
+      just log error "Failed to check whether Docker network $name exists"
+      exit $EXIT_CODE_CANNOT_CONFIGURE_EXAMNET
+    fi
+    if [[ -n "$network_id" ]]; then
+      just log info "Removing Docker network $name"
+      if ! docker network rm "$name"; then
+        just log error "Failed to remove Docker network $name. Stop the server if it is still running, then save the network settings again"
+        exit $EXIT_CODE_CANNOT_CONFIGURE_EXAMNET
+      fi
+    fi
+  done

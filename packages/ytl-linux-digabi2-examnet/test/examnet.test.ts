@@ -556,7 +556,8 @@ describe('examnet (just port)', () => {
           'nat',
           'POSTROUTING',
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
-        )
+        ),
+        ...callListAbitti2DockerNetworks()
       ])
     })
     test('returns error if running ipset fails', async () => {
@@ -705,6 +706,7 @@ describe('examnet (just port)', () => {
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
 
+        ...callListAbitti2DockerNetworks(),
         callSystemctl('restart', 'docker'),
         callSystemctl('enable', 'ytl-linux-digabi2-examnet'),
         callSystemctl('enable', 'dnsmasq@docker'),
@@ -960,6 +962,7 @@ describe('examnet (just port)', () => {
           '--out-interface eth0 --match comment --comment ytl_internet_allowlist --match set --match-set ytl_internet_allowlist dst --jump MASQUERADE'
         ),
 
+        ...callListAbitti2DockerNetworks(),
         callSystemctl('restart', 'docker'),
         callSystemctl('enable', 'ytl-linux-digabi2-examnet'),
         callSystemctl('enable', 'dnsmasq@docker'),
@@ -1136,6 +1139,26 @@ describe('examnet (just port)', () => {
       )
       await assertFileExists(mockNaksu2CertsDir, 'domain.txt', 'ktp1.999.koe.abitti.net\n')
     })
+
+    test('removes Abitti 2 server Docker networks without deleting containers', async () => {
+      await unlink(join(mockBinDir, 'sed'))
+      await runExamnetWithArguments(['eth0', 'eth1', '1'], {
+        ...ENV_TEST_MODE,
+        MOCK_DOCKER_NETWORKS: 'digabi2_ktpjs_internal_network\ndigabi2_ktpjs_public_network'
+      })
+
+      const calls = (await readCalls()).filter(
+        call => call.cmd === 'docker' || (call.cmd === 'systemctl' && call.argv[1] === 'docker')
+      )
+      assert.deepEqual(calls, [
+        callDockerNetworkLs('digabi2_ktpjs_internal_network'),
+        callDockerNetworkRm('digabi2_ktpjs_internal_network'),
+        callDockerNetworkLs('digabi2_ktpjs_public_network'),
+        callDockerNetworkRm('digabi2_ktpjs_public_network'),
+        callSystemctl('restart', 'docker')
+      ])
+    })
+
   })
 
   test('all exit codes are tested', () => {
@@ -1329,6 +1352,7 @@ describe('examnet (just port)', () => {
     await writeToTempDir(mockBinDir, 'ytl-linux-digabi2-bouncer', mockScript)
     await writeToTempDir(mockBinDir, 'ytl-linux-digabi2-discovery', mockScript)
     await writeToTempDir(mockBinDir, 'ytl-linux-digabi2-docker-configure.sh', mockScript)
+    await writeToTempDir(mockBinDir, 'docker', mockScript)
     // external programs that are not mocked:
     // - grep
     // - tr
@@ -1498,6 +1522,17 @@ describe('examnet (just port)', () => {
     }
   }
 
+  async function readCalls() {
+    const calls = (await readFile(callsLog, 'utf8')).trim()
+    if (!calls) {
+      return []
+    }
+    return calls
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line))
+  }
+
   async function assertCalls(expectedCalls: Object[]) {
     const calls = (await readFile(callsLog, 'utf8')).trim()
     const callsLines = calls.split('\n')
@@ -1604,6 +1639,21 @@ function callIpAddrShow(networkDevice: string) {
 
 function callSystemctl(cmd: string, service: string, flags?: string) {
   return { cmd: 'systemctl', argv: [cmd, flags, service].filter(Boolean) }
+}
+
+function callDockerNetworkLs(name: string) {
+  return { cmd: 'docker', argv: ['network', 'ls', '--filter', `name=^${name}$`, '--quiet'] }
+}
+
+function callDockerNetworkRm(name: string) {
+  return { cmd: 'docker', argv: ['network', 'rm', name] }
+}
+
+function callListAbitti2DockerNetworks() {
+  return [
+    callDockerNetworkLs('digabi2_ktpjs_internal_network'),
+    callDockerNetworkLs('digabi2_ktpjs_public_network')
+  ]
 }
 
 function callApparmorParser(profile: string) {
