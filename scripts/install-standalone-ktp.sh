@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+#
+# install-standalone-ktp.sh
+#
+# Installs and starts an Abitti 2 exam server (KTP) on a plain Ubuntu host,
+# such as an EC2 instance.
+#
+# NOTE: Running this script removes any previous KTP installation including its 
+# database (exam data), and prunes all unused docker containers, images, volumes 
+# and networks on the host.
+#
+# Usage:
+#   sudo ./install-standalone-ktp.sh <api_key> <host_ip>
+#
+# Arguments:
+#   api_key   Abitti 2 installation key
+#   host_ip   Public IP of this host, the exam domain will point to it
+
+set -euo pipefail
+
+CREDENTIALS_URL="https://koe.ylioppilastutkinto.fi/get-credentials"
+RELEASE_INFO_URL="https://static.abitti.fi/naksu2/digabi2-versions-v2.json"
+RELEASE_CHANNEL="prod"
+COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
+WORKDIR="/opt/ktp"
+CERT_CREATOR_IMAGE="863419159770.dkr.ecr.eu-north-1.amazonaws.com/certificate-creator-prod:v2.0.0"
+INVIGILATOR_USERNAME="valvoja"
+HEALTH_TIMEOUT_SECONDS=300
+REQUIRED_SERVICES=(ktpjs nginx)
+
+# Check that dependencies are installed.
+check_dependencies() {
+  local missing=0
+  for tool in curl jq openssl docker; do
+    if ! command -v "$tool" > /dev/null; then
+      echo "ERROR: $tool is not installed" >&2
+      missing=1
+    fi
+  done
+  if ! docker compose version > /dev/null 2>&1; then
+    echo "ERROR: docker compose plugin is not installed" >&2
+    missing=1
+  fi
+  if ! docker info > /dev/null 2>&1; then
+    echo "ERROR: docker daemon is not running" >&2
+    missing=1
+  fi
+  [[ $missing -eq 0 ]]
+}
+
+# Validate the installation key and prints the ECR credentials response.
+fetch_credentials() {
+  local api_key="$1"
+  local response status body
+
+  response=$(curl --silent --show-error --max-time 30 \
+    --write-out '\n%{http_code}' \
+    --header "X-API-Key: $api_key" \
+    "$CREDENTIALS_URL")
+
+  status=${response##*$'\n'}
+  body=${response%$'\n'*}
+
+  if [[ "$status" != "200" ]]; then
+    echo "ERROR: get-credentials returned HTTP $status: $body" >&2
+    return 1
+  fi
+
+  echo "$body"
+}
+
+# Log docker in to the ECR registry using the credentials response.
+login_to_ecr() {
+  local credentials="$1"
+  local username password endpoint
+
+  username=$(jq --raw-output '.username' <<< "$credentials")
+  password=$(jq --raw-output '.password' <<< "$credentials")
+  endpoint=$(jq --raw-output '.endpoint' <<< "$credentials")
+
+  docker login --username "$username" --password-stdin "$endpoint" <<< "$password"
+}
+
+# Print the newest server version in the release channel.
+fetch_latest_version() {
+  curl --silent --show-error --fail --max-time 30 "$RELEASE_INFO_URL" \
+    | jq --raw-output --arg channel "$RELEASE_CHANNEL" '.versions[$channel][0].version'
+}
+
+# Call Compose Generator and write $WORKDIR/compose.yml.
+download_compose_file() {
+  local api_key="$1"
+  local version="$2"
+  local status
+
+  status=$(curl --silent --show-error --max-time 120 \
+    --output "$WORKDIR/compose.yml" \
+    --write-out '%{http_code}' \
+    --request POST \
+    --header "X-API-Key: $api_key" \
+    --header "Content-Type: application/json" \
+    --data "{\"releaseChannel\":\"$RELEASE_CHANNEL\",\"version\":\"$version\"}" \
+    "$COMPOSE_GENERATOR_URL")
+
+  if [[ "$status" != "200" ]]; then
+    echo "ERROR: compose generator returned HTTP $status: $(cat "$WORKDIR/compose.yml")" >&2
+    rm -f "$WORKDIR/compose.yml"
+    return 1
+  fi
+}
+
+# Request an exam domain and its TLS certificate.
+create_certificate() {
+  local api_key="$1"
+  local host_ip="$2"
+
+  docker run --rm \
+    --env "HOST_IP=$host_ip" \
+    --env "API_KEY=$api_key" \
+    --volume "$WORKDIR/certs:/certificate/certs" \
+    "$CERT_CREATOR_IMAGE" >&2
+
+  chmod 600 "$WORKDIR/certs/key.pem"
+  cat "$WORKDIR/certs/domain.txt"
+}
+
+# Create the invigilator credentials.
+create_invigilator_account() {
+  local password digest
+
+  password=$(openssl rand -hex 8)
+  digest=$(printf '%s' "$password" | openssl dgst -sha1 -binary | openssl base64)
+
+  echo "$INVIGILATOR_USERNAME:{SHA}$digest" > "$WORKDIR/ktp-jako/htpasswd"
+  echo "$password"
+}
+
+# Write .env, which docker compose reads.
+write_env_file() {
+  local api_key="$1"
+  local credentials="$2"
+  local domain="$3"
+  local capabilities
+
+  # Turn capabilities array into a comma-separated string.
+  capabilities=$(jq --raw-output '[.capabilities[] | select(. != "none")] | join(",")' <<< "$credentials")
+
+  # todo: MACHINE_ID & SCHOOL_NUMBER are missing from here. We might want to add them later for telemetry.
+  cat > "$WORKDIR/.env" << EOF
+HOST_NAME=$domain
+COUCHDB_USER=admin
+COUCHDB_PASSWORD=$(openssl rand -hex 32)
+KTP_CAPABILITIES=$capabilities
+INSTALLATION_API_KEY=$api_key
+EOF
+  chmod 600 "$WORKDIR/.env"
+}
+
+# Remove containers, networks, volumes and images of a previous installation.
+destroy_server() {
+  if [[ -f "$WORKDIR/compose.yml" ]]; then
+    docker compose --project-directory "$WORKDIR" down \
+      --remove-orphans \
+      --volumes \
+      --rmi all
+  fi
+
+  # Prune any leftover stuff
+  docker container prune --force
+  docker network prune --force
+  docker image prune --all --force
+  docker volume prune --all --force
+}
+
+# Pull the images and start all services.
+start_server() {
+  docker compose --project-directory "$WORKDIR" up \
+    --detach \
+    --pull missing \
+    --force-recreate \
+    --remove-orphans \
+    --renew-anon-volumes
+}
+
+# Wait until the required services are healthy.
+wait_for_services() {
+  local deadline=$((SECONDS + HEALTH_TIMEOUT_SECONDS))
+  local status
+
+  while (( SECONDS < deadline )); do
+
+    # Print the health of a compose service OR the container state (e.g. exited) for services without a healthcheck.
+    status=$(docker compose --project-directory "$WORKDIR" ps --all --format json "${REQUIRED_SERVICES[@]}" \
+      | jq --raw-output '"\(.Service): \(if .Health != "" then .Health else .State end)"')
+    echo "$status"
+
+    if grep --quiet --extended-regexp ': (exited|restarting|unhealthy)$' <<< "$status"; then
+      echo "ERROR: a service failed" >&2
+      return 1
+    fi
+    if [[ $(grep --count ': healthy$' <<< "$status") -eq ${#REQUIRED_SERVICES[@]} ]]; then
+      return 0
+    fi
+    sleep 5
+  done
+
+  echo "ERROR: server not healthy after $HEALTH_TIMEOUT_SECONDS seconds" >&2
+  return 1
+}
+
+main() {
+  local api_key="${1:-}"
+  local host_ip="${2:-}"
+
+  if [[ -z "$api_key" || -z "$host_ip" ]]; then
+    echo "Usage: $0 <api_key> <host_ip>" >&2
+    exit 1
+  fi
+
+  if [[ $EUID -ne 0 ]]; then
+    echo "ERROR: run as root (sudo), $WORKDIR is created under /opt" >&2
+    exit 1
+  fi
+
+  check_dependencies
+
+  echo "Checking installation key..."
+  local credentials
+  credentials=$(fetch_credentials "$api_key")
+
+  mkdir -p "$WORKDIR"/{certs,ktp-jako,logs,answers-backups,screen-recordings}
+
+  echo "Removing previous installation (if any)..."
+  destroy_server
+
+  echo "Logging in to ECR..."
+  login_to_ecr "$credentials"
+
+  echo "Resolving latest $RELEASE_CHANNEL server version..."
+  local version
+  version=$(fetch_latest_version)
+  echo "$version"
+
+  echo "Downloading compose file for $version..."
+  download_compose_file "$api_key" "$version"
+  echo "Wrote $WORKDIR/compose.yml"
+
+  echo "Creating exam domain and certificate for $host_ip..."
+  local domain
+  domain=$(create_certificate "$api_key" "$host_ip")
+  echo "Exam domain: $domain"
+
+  echo "Creating invigilator account..."
+  local invigilator_password
+  invigilator_password=$(create_invigilator_account)
+  echo "Invigilator login: $INVIGILATOR_USERNAME / $invigilator_password"
+
+  echo "Writing server environment variables..."
+  write_env_file "$api_key" "$credentials" "$domain"
+  echo "Wrote $WORKDIR/.env"
+
+  echo "Starting server..."
+  start_server
+
+  echo "Waiting for server to become healthy..."
+  wait_for_services
+
+  cat << EOF
+
+  Server is up.
+
+  Candidate address:  ${domain%%.*}
+  Invigilator view:  https://$domain/
+  Invigilator login:        $INVIGILATOR_USERNAME / $invigilator_password
+EOF
+}
+
+main "$@"
