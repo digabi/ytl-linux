@@ -151,6 +151,7 @@ HOST_NAME=$domain
 COUCHDB_USER=admin
 COUCHDB_PASSWORD=$(openssl rand -hex 32)
 KTP_CAPABILITIES=$capabilities
+KTP_ALLOW_DEV_SIGNED_EXAMS=true
 INSTALLATION_API_KEY=$api_key
 EOF
   chmod 600 "$WORKDIR/.env"
