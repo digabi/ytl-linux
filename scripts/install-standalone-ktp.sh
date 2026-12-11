@@ -213,7 +213,7 @@ wait_for_services() {
 main() {
   local api_key="${1:-}"
   local host_ip="${2:-}"
-  local always_pass_device_check="${3:"false"}"
+  local always_pass_device_check="${3:-false}"
 
   if [[ -z "$api_key" || -z "$host_ip" ]]; then
     echo "Usage: $0 <api_key> <host_ip> <always_pass_device_check>=false" >&2
