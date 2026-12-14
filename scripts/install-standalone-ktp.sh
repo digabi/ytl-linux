@@ -141,6 +141,7 @@ write_env_file() {
   local credentials="$2"
   local domain="$3"
   local capabilities
+  local always_pass_device_check="$4"
 
   # Turn capabilities array into a comma-separated string.
   capabilities=$(jq --raw-output '[.capabilities[] | select(. != "none")] | join(",")' <<< "$credentials")
@@ -150,6 +151,7 @@ write_env_file() {
 HOST_NAME=$domain
 COUCHDB_USER=admin
 COUCHDB_PASSWORD=$(openssl rand -hex 32)
+ALWAYS_PASS_DEVICE_CHECK=$always_pass_device_check
 KTP_CAPABILITIES=$capabilities
 INSTALLATION_API_KEY=$api_key
 EOF
@@ -211,9 +213,10 @@ wait_for_services() {
 main() {
   local api_key="${1:-}"
   local host_ip="${2:-}"
+  local always_pass_device_check="${3:-false}"
 
   if [[ -z "$api_key" || -z "$host_ip" ]]; then
-    echo "Usage: $0 <api_key> <host_ip>" >&2
+    echo "Usage: $0 <api_key> <host_ip> <always_pass_device_check>=false" >&2
     exit 1
   fi
 
@@ -256,7 +259,7 @@ main() {
   echo "Invigilator login: $INVIGILATOR_USERNAME / $invigilator_password"
 
   echo "Writing server environment variables..."
-  write_env_file "$api_key" "$credentials" "$domain"
+  write_env_file "$api_key" "$credentials" "$domain" "$always_pass_device_check"
   echo "Wrote $WORKDIR/.env"
 
   echo "Starting server..."
