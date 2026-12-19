@@ -63,3 +63,42 @@ open-answers-backups:
     fi
 
     open "$ANSWERS_BACKUPS_DIR"
+
+# Starts Naksu 2 so that the Abitti 2 server it starts has features under piloting enabled
+start-naksu2-pilot:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Server environment variables of the features under piloting
+    PILOT_ENV=(
+        KTP_SCREEN_RECORDING_ENABLED=true
+    )
+
+    if [[ $EUID -eq 0 ]]; then
+        echo "Error: Run this command as the school user, not as root." >&2
+        exit 1
+    fi
+
+    # Naksu 2 allows only one instance, so a second launch would just focus the old window without the variables
+    if pgrep -u "$USER" -x naksu2 > /dev/null; then
+        echo "Error: Naksu 2 is already running. Close Naksu 2 and run this command again." >&2
+        exit 1
+    fi
+
+    if ! running_containers=$(docker ps --quiet --filter label=com.docker.compose.project=digabi2); then
+        echo "Error: Could not check whether the server is running. Check that Docker is running." >&2
+        exit 1
+    fi
+
+    # Running containers keep their old environment, stopped ones are recreated when Naksu 2 starts the server
+    if [[ -n "$running_containers" ]]; then
+        echo "Error: The server is running. Stop the server in Naksu 2, close Naksu 2 and run this command again." >&2
+        exit 1
+    fi
+
+    env "${PILOT_ENV[@]}" setsid --fork naksu2 > /dev/null 2>&1
+
+    echo "Naksu 2 started in pilot mode. The server started from it has these settings:"
+    printf '  %s\n' "${PILOT_ENV[@]}"
+    echo "Pilot mode stays on, also over reboots, until the server is stopped in Naksu 2"
+    echo "and started again from a Naksu 2 opened from the desktop shortcut, or until 'ytl-tasks patch-server' is run."
