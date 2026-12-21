@@ -10,11 +10,12 @@
 # and networks on the host.
 #
 # Usage:
-#   sudo ./install-standalone-ktp.sh <api_key> <host_ip>
+#   sudo ./install-standalone-ktp.sh [--prepare-only] <api_key|-> <host_ip> [test_release_tag] [always_pass_device_check]
 #
-# Arguments:
-#   api_key   Abitti 2 installation key
-#   host_ip   Public IP of this host, the exam domain will point to it
+# Use an empty tag for the latest production release.
+# Use - to read the installation key from stdin. The exam domain will point to host_ip.
+# --prepare-only still removes the previous installation. It writes the connection
+# details to /opt/ktp/connection.json (root only) instead of starting the services.
 
 set -euo pipefail
 
@@ -56,8 +57,8 @@ fetch_credentials() {
 
   response=$(curl --silent --show-error --max-time 30 \
     --write-out '\n%{http_code}' \
-    --header "X-API-Key: $api_key" \
-    "$CREDENTIALS_URL")
+    --header @- \
+    "$CREDENTIALS_URL" <<< "X-API-Key: $api_key")
 
   status=${response##*$'\n'}
   body=${response%$'\n'*}
@@ -98,10 +99,10 @@ download_release_compose_file() {
     --output "$WORKDIR/compose.yml" \
     --write-out '%{http_code}' \
     --request POST \
-    --header "X-API-Key: $api_key" \
+    --header @- \
     --header "Content-Type: application/json" \
     --data "{\"releaseChannel\":\"$RELEASE_CHANNEL\",\"version\":\"$version\"}" \
-    "$COMPOSE_GENERATOR_URL")
+    "$COMPOSE_GENERATOR_URL" <<< "X-API-Key: $api_key")
 
   if [[ "$status" != "200" ]]; then
     echo "ERROR: compose generator returned HTTP $status: $(cat "$WORKDIR/compose.yml")" >&2
@@ -110,22 +111,21 @@ download_release_compose_file() {
   fi
 }
 
+# Test releases are public static files. Do not send the installation key.
 download_test_compose_file() {
-  local api_key="$1"
-  local test_release_tag="$2"
-  local status
+  local test_release_tag="$1"
+  local output="$2"
 
-  status=$(curl --silent --show-error --max-time 120 \
-    --output "$WORKDIR/compose.yml" \
-    --write-out '%{http_code}' \
-    --request GET \
-    --header "X-API-Key: $api_key" \
-    --header "Content-Type: application/json" \
-    "$TEST_S3_BUCKET_URL.$test_release_tag.yml")
+  if ! curl --silent --show-error --fail --globoff --max-time 120 \
+    --output "$output" "$TEST_S3_BUCKET_URL.$test_release_tag.yml"; then
+    echo "ERROR: could not download test release $test_release_tag" >&2
+    return 1
+  fi
 
-  if [[ "$status" != "200" ]]; then
-    echo "ERROR: compose generator returned HTTP $status: $(cat "$WORKDIR/compose.yml")" >&2
-    rm -f "$WORKDIR/compose.yml"
+  # A shared Compose fragment alone does not specify the KTP images.
+  if ! docker compose -f "$output" config --no-interpolate --format json |
+    jq -e '.services | [.ktpjs, .nginx, .collector, .couchdb] | all(.[]; (.image // "") != "")' >/dev/null; then
+    echo "ERROR: test release $test_release_tag is missing a complete KTP Compose configuration" >&2
     return 1
   fi
 }
@@ -135,9 +135,9 @@ create_certificate() {
   local api_key="$1"
   local host_ip="$2"
 
-  docker run --rm \
+  API_KEY="$api_key" docker run --rm \
     --env "HOST_IP=$host_ip" \
-    --env "API_KEY=$api_key" \
+    --env API_KEY \
     --volume "$WORKDIR/certs:/certificate/certs" \
     "$CERT_CREATOR_IMAGE" >&2
 
@@ -177,6 +177,16 @@ KTP_CAPABILITIES=$capabilities
 INSTALLATION_API_KEY=$api_key
 EOF
   chmod 600 "$WORKDIR/.env"
+}
+
+# Keep the password out of command arguments and the installation log.
+write_connection_file() {
+  local domain="$1" password="$2" version="$3"
+  local file="$WORKDIR/connection.json"
+
+  install -m 600 /dev/null "$file"
+  jq --raw-input --arg domain "$domain" --arg username "$INVIGILATOR_USERNAME" --arg version "$version" \
+    '{domain: $domain, username: $username, password: ., version: $version}' <<< "$password" > "$file"
 }
 
 # Remove containers, networks, volumes and images of a previous installation.
@@ -232,13 +242,29 @@ wait_for_services() {
 }
 
 main() {
+  local prepare_only=false
+  if [[ "${1:-}" == "--prepare-only" ]]; then
+    prepare_only=true
+    shift
+  fi
+
   local api_key="${1:-}"
   local host_ip="${2:-}"
   local test_release_tag="${3:-}"
   local always_pass_device_check="${4:-false}"
 
-  if [[ -z "$api_key" || -z "$host_ip" ]]; then
-    echo "Usage: $0 <api_key> <host_ip> <test_release_tag>=null <always_pass_device_check>=false" >&2
+  if [[ "$api_key" == "-" ]]; then
+    IFS= read -r api_key || :
+  fi
+
+  # Before test releases, the third argument was the DeviceCheck flag.
+  if [[ $# -eq 3 && ( "$test_release_tag" == true || "$test_release_tag" == false ) ]]; then
+    always_pass_device_check=$test_release_tag
+    test_release_tag=''
+  fi
+
+  if [[ -z "$api_key" || -z "$host_ip" || $# -gt 4 || ! "$always_pass_device_check" =~ ^(true|false)$ ]]; then
+    echo "Usage: $0 [--prepare-only] <api_key|-> <host_ip> [test_release_tag] [always_pass_device_check]" >&2
     exit 1
   fi
 
@@ -255,27 +281,29 @@ main() {
 
   mkdir -p "$WORKDIR"/{certs,ktp-jako,logs,answers-backups,screen-recordings}
 
+  # Validate the test release before removing the existing installation.
+  local test_compose="$WORKDIR/compose.test.yml"
+  if [[ -n "$test_release_tag" ]]; then
+    download_test_compose_file "$test_release_tag" "$test_compose"
+  fi
+
   echo "Removing previous installation (if any)..."
   destroy_server
 
   echo "Logging in to ECR..."
   login_to_ecr "$credentials"
 
-  echo "Resolving latest $RELEASE_CHANNEL server version..."
   local version
   if [[ -z "$test_release_tag" ]]; then
+    echo "Resolving latest $RELEASE_CHANNEL server version..."
     version=$(fetch_latest_version)
-    echo "$version"
-
     echo "Downloading compose file for $version..."
     download_release_compose_file "$api_key" "$version"
-    echo "Wrote $WORKDIR/compose.yml"
   else
-    echo "Downloading compose file for $test_release_tag ..."
-    download_test_compose_file "$api_key" "$test_release_tag"
-    echo "Wrote $WORKDIR/compose.yml"
+    version=$test_release_tag
+    mv "$test_compose" "$WORKDIR/compose.yml"
   fi
-
+  echo "Wrote $WORKDIR/compose.yml"
 
   echo "Creating exam domain and certificate for $host_ip..."
   local domain
@@ -285,11 +313,18 @@ main() {
   echo "Creating invigilator account..."
   local invigilator_password
   invigilator_password=$(create_invigilator_account)
-  echo "Invigilator login: $INVIGILATOR_USERNAME / $invigilator_password"
+  if [[ "$prepare_only" == false ]]; then
+    echo "Invigilator login: $INVIGILATOR_USERNAME / $invigilator_password"
+  fi
 
   echo "Writing server environment variables..."
   write_env_file "$api_key" "$credentials" "$domain" "$always_pass_device_check"
   echo "Wrote $WORKDIR/.env"
+
+  if [[ "$prepare_only" == true ]]; then
+    write_connection_file "$domain" "$invigilator_password" "$version"
+    return
+  fi
 
   echo "Starting server..."
   start_server
