@@ -17,6 +17,7 @@ from gi.repository import Gtk  # pylint: disable=wrong-import-position # pyright
 
 CONFIG_PATH = Path("/var/lib/ytl-linux-update-check")
 SNOOZE_FILE_PATH = Path(CONFIG_PATH, "snoozed-until")
+LAST_SUCCESS_FILE_PATH = Path("/var/lib/ytl-linux-software-update/last-success")
 SNOOZE_TIME = dt.timedelta(hours=24)
 ICON_PATH = Path("/usr/local/share/pixmaps/")
 ICON_FILE_PATH = Path(ICON_PATH, "ytl-linux-update-checker.svg")
@@ -66,6 +67,17 @@ def is_snoozed():
     return False
 
 
+def read_last_successful_update():
+    try:
+        return dt.datetime.fromtimestamp(
+            int(LAST_SUCCESS_FILE_PATH.read_text(encoding="UTF-8")))
+    except FileNotFoundError:
+        log("No successful update has been recorded")
+    except (OSError, ValueError, OverflowError) as e:
+        log(f"ERR: {e}", LOGLEVEL_ERR)
+    return None
+
+
 class UpdateDialog(Gtk.Window):
     def __init__(self):
         super().__init__(title="YTL Linux Software Update")
@@ -85,6 +97,9 @@ class UpdateDialog(Gtk.Window):
         self.label_text = translations.label_text_noupdates
         if self.available_updates:
             self.label_text = translations.label_text
+
+        self.last_update = read_last_successful_update()
+        self.last_update_text = translations.last_update_text
 
         self.progress_bar_text = translations.progress_bar_text
 
@@ -133,6 +148,10 @@ class UpdateDialog(Gtk.Window):
         self.stack.set_visible_child_name("label")
         box_label.pack_start(self.stack, True, True, 0)
 
+        self.last_update_label = Gtk.Label()
+        if self.last_update:
+            box_label.pack_start(self.last_update_label, False, False, 0)
+
         # Action box
 
         box_action = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -154,6 +173,9 @@ class UpdateDialog(Gtk.Window):
     def on_language_change(self, _, lang: str):
         self.selected_lang = lang
         self.label.set_markup(self.label_text[self.selected_lang])
+        if self.last_update:
+            self.last_update_label.set_text(
+                self.last_update_text[self.selected_lang].format(self.last_update))
         self.button_snooze.set_label(
             self.button_snooze_text[self.selected_lang])
         self.button_commit.set_label(
@@ -295,6 +317,12 @@ class i18n:
 
 <span size="large"><b>Do you want to install the updates now?</b></span>
         """}
+
+        self.last_update_text = {
+            "fi": "Viimeisin onnistunut päivitys: {:%d.%m.%Y klo %H.%M}",
+            "sv": "Senaste lyckade uppdatering: {:%d.%m.%Y kl. %H.%M}",
+            "en": "Last successful update: {:%Y-%m-%d at %H:%M}"
+        }
 
         self.progress_bar_text = {
             "fi": "Ohjelmistopäivityksiä asennetaan, ole hyvä ja odota...",
