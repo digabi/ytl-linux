@@ -17,7 +17,7 @@ If the user declines, a `snoozed_until` file pointing 24 hours into the future i
 
 If the user accepts the update in the dialog, `pkexec` is called upon to execute `ytl-linux-software-update` with root permissions to update the system.
 
-After a successful update, `ytl-linux-software-update` saves the current time to `/var/lib/ytl-linux-software-update/last-success`. The dialog shows it as the time of the last successful update. Updates installed in other ways (e.g. `apt upgrade` in a terminal) are not recorded.
+After a successful update, `ytl-linux-software-update` saves the current time to `/var/lib/ytl-linux-software-update/last-success`. The dialog shows it as the time of the last successful update, or nothing if no time has been saved. Updates installed in other ways (e.g. `apt upgrade` in a terminal) are not recorded.
 
 ## Manually overriding the snooze
 
