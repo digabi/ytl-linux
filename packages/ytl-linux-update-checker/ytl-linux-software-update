@@ -8,6 +8,9 @@ if [[ ${EUID} -ne 0 ]]; then
 fi
 
 JOURNAL_IDENTIFIER="ytl-linux-software-update"
+# Root-owned, unlike /var/lib/ytl-linux-update-check, which the school user can write to
+STATE_DIR="/var/lib/ytl-linux-software-update"
+LAST_SUCCESS_FILE="${STATE_DIR}/last-success"
 
 log() {
   if [[ $# -gt 0 ]]; then
@@ -37,6 +40,10 @@ log "Performing apt-get upgrade"
 if ! DEBIAN_FRONTEND=noninteractive apt-get --with-new-pkgs -y upgrade | log; then
   log "apt-get upgrade failed"
   exit 1
+fi
+
+if ! { install -d -m 0755 "${STATE_DIR}" && date +%s > "${LAST_SUCCESS_FILE}" && chmod 0644 "${LAST_SUCCESS_FILE}"; }; then
+  log "Failed to save the time of the successful update"
 fi
 
 log "Software update succeeded"
