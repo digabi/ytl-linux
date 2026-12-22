@@ -22,6 +22,7 @@ CREDENTIALS_URL="https://koe.ylioppilastutkinto.fi/get-credentials"
 RELEASE_INFO_URL="https://static.abitti.fi/naksu2/digabi2-versions-v2.json"
 RELEASE_CHANNEL="prod"
 COMPOSE_GENERATOR_URL="https://85t03rgks5.execute-api.eu-north-1.amazonaws.com/production/generate-docker-compose"
+TEST_S3_BUCKET_URL="https://static.abitti.fi/naksu2/docker-compose-common"
 WORKDIR="/opt/ktp"
 CERT_CREATOR_IMAGE="863419159770.dkr.ecr.eu-north-1.amazonaws.com/certificate-creator-prod:v2.0.0"
 INVIGILATOR_USERNAME="valvoja"
@@ -88,7 +89,7 @@ fetch_latest_version() {
 }
 
 # Call Compose Generator and write $WORKDIR/compose.yml.
-download_compose_file() {
+download_release_compose_file() {
   local api_key="$1"
   local version="$2"
   local status
@@ -101,6 +102,26 @@ download_compose_file() {
     --header "Content-Type: application/json" \
     --data "{\"releaseChannel\":\"$RELEASE_CHANNEL\",\"version\":\"$version\"}" \
     "$COMPOSE_GENERATOR_URL")
+
+  if [[ "$status" != "200" ]]; then
+    echo "ERROR: compose generator returned HTTP $status: $(cat "$WORKDIR/compose.yml")" >&2
+    rm -f "$WORKDIR/compose.yml"
+    return 1
+  fi
+}
+
+download_test_compose_file() {
+  local api_key="$1"
+  local test_release_tag="$2"
+  local status
+
+  status=$(curl --silent --show-error --max-time 120 \
+    --output "$WORKDIR/compose.yml" \
+    --write-out '%{http_code}' \
+    --request GET \
+    --header "X-API-Key: $api_key" \
+    --header "Content-Type: application/json" \
+    "$TEST_S3_BUCKET_URL.$test_release_tag.yml")
 
   if [[ "$status" != "200" ]]; then
     echo "ERROR: compose generator returned HTTP $status: $(cat "$WORKDIR/compose.yml")" >&2
@@ -213,10 +234,11 @@ wait_for_services() {
 main() {
   local api_key="${1:-}"
   local host_ip="${2:-}"
-  local always_pass_device_check="${3:-false}"
+  local test_release_tag="${3:-}"
+  local always_pass_device_check="${4:-false}"
 
   if [[ -z "$api_key" || -z "$host_ip" ]]; then
-    echo "Usage: $0 <api_key> <host_ip> <always_pass_device_check>=false" >&2
+    echo "Usage: $0 <api_key> <host_ip> <test_release_tag>=null <always_pass_device_check>=false" >&2
     exit 1
   fi
 
@@ -241,12 +263,19 @@ main() {
 
   echo "Resolving latest $RELEASE_CHANNEL server version..."
   local version
-  version=$(fetch_latest_version)
-  echo "$version"
+  if [[ -z "$test_release_tag" ]]; then
+    version=$(fetch_latest_version)
+    echo "$version"
 
-  echo "Downloading compose file for $version..."
-  download_compose_file "$api_key" "$version"
-  echo "Wrote $WORKDIR/compose.yml"
+    echo "Downloading compose file for $version..."
+    download_release_compose_file "$api_key" "$version"
+    echo "Wrote $WORKDIR/compose.yml"
+  else
+    echo "Downloading compose file for $test_release_tag ..."
+    download_test_compose_file "$api_key" "$test_release_tag"
+    echo "Wrote $WORKDIR/compose.yml"
+  fi
+
 
   echo "Creating exam domain and certificate for $host_ip..."
   local domain
