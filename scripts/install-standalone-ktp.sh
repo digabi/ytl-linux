@@ -121,7 +121,7 @@ download_test_compose_file() {
     return 1
   fi
 
-  # A shared Compose fragment alone does not specify the KTP images.
+  # Check that the release specifies images for all four core KTP services.
   if ! docker compose -f "$output" config --no-interpolate --format json |
     jq -e '.services | [.ktpjs, .nginx, .collector, .couchdb] | all(.[]; (.image // "") != "")' >/dev/null; then
     echo "ERROR: test release $test_release_tag is missing a complete KTP Compose configuration" >&2
@@ -178,7 +178,7 @@ EOF
   chmod 600 "$WORKDIR/.env"
 }
 
-# Keep the password out of command arguments and the installation log.
+# Save the domain, supervisor login and version for --prepare-only callers.
 write_connection_file() {
   local domain="$1" password="$2" version="$3"
   local file="$WORKDIR/connection.json"
