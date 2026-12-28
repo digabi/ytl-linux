@@ -111,7 +111,6 @@ download_release_compose_file() {
   fi
 }
 
-# Test releases are public static files. Do not send the installation key.
 download_test_compose_file() {
   local test_release_tag="$1"
   local output="$2"
